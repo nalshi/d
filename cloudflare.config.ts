@@ -13,7 +13,7 @@ export default defineConfig({
     env: {
       DB: bindings.d1({
         name: 'global-platform-db',
-        id: '00000000-0000-0000-0000-000000000000',
+        id: 'abadc50b-81b9-45e1-85a6-e7f3b1ce60b6',
       }),
       ASSETS: bindings.assets(),
       APP_ENV: bindings.text('production'),

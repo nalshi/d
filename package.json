@@ -16,6 +16,8 @@
     "admin:create": "node scripts/create-admin.mjs"
   },
   "dependencies": {
+    "@firebase/app": "^0.16.8",
+    "@firebase/messaging": "^0.13.4",
     "hono": "^5.0.2",
     "lucide-react": "^1.91.0",
     "react": "^19.3.1",

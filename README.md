@@ -18,7 +18,7 @@
   - إدارة المسجلين: بحث، تصفية حسب المجال والجامعة والجنس والحالة والتاريخ، ترتيب، تعديل، حذف، صفحة تفاصيل قابلة للطباعة، وتصدير إلى `CSV` و `Excel (.xlsx)`.
   - إدارة مجالات التدريب: إضافة، تعديل، حذف، وتفعيل/إيقاف.
   - التحكم في فتح وإغلاق التسجيل (في الواجهة والخادم) مع رسالة إغلاق وجدولة زمنية وسياسة منع التكرار.
-  - نظام إشعارات فوري بتحديث دوري في لوحة التحكم.
+  - نظام إشعارات فوري (داخل اللوحة + إشعارات الخلفية والجهاز عبر Web Push و Firebase Cloud Messaging حتى عند إغلاق اللوحة).
   - سجل عمليات إدارية (`Activity Logs`) وإدارة إعدادات المنصة والأسئلة الشائعة.
   - دعم الوضع الفاتح والداكن في لوحة التحكم.
 
@@ -158,3 +158,10 @@ npx wrangler secret put SESSION_SECRET
 ```bash
 npm run deploy
 ```
+
+### 7. تفعيل إشعارات الخلفية عبر Firebase Cloud Messaging (اختياري ومُوصى به)
+
+تصلك إشعارات التسجيل الجديدة تلقائياً حتى عند إغلاق لوحة التحكم أو المتصفح:
+1. بعد تطبيق ترحيلات قاعدة البيانات (`npm run db:migrate:remote` تشمل `0004_fcm_tokens.sql`)، سجل الدخول إلى `/admin/notifications`.
+2. افتح **إعدادات الربط مع Firebase Cloud Messaging (FCM)** وأدخل بيانات تطبيق الويب (`firebaseConfig`) + مفتاح `VAPID Key` + ملف `Service Account (.json)` من Firebase Console، ثم اضغط **حفظ** و**تفعيل إشعارات الجهاز**.
+3. بدلاً من حفظها في الواجهة، يمكنك أيضاً تمريرها كأسرار عبر Wrangler (`FIREBASE_PROJECT_ID`, `FIREBASE_API_KEY`, `FIREBASE_MESSAGING_SENDER_ID`, `FIREBASE_APP_ID`, `FIREBASE_VAPID_KEY`, `FIREBASE_SERVICE_ACCOUNT_JSON`).

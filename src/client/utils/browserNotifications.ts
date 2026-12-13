@@ -1,6 +1,18 @@
 import { adminApi } from '../services/adminApi';
 
-export type BrowserPushMode = 'push' | 'browser_only' | 'unsupported' | 'denied';
+export type BrowserPushMode = 'fcm' | 'push' | 'browser_only' | 'unsupported' | 'denied';
+
+export interface FcmClientConfig {
+  apiKey: string;
+  authDomain: string;
+  projectId: string;
+  messagingSenderId: string;
+  appId: string;
+  vapidKey: string;
+}
+
+const FCM_TOKEN_STORAGE_KEY = 'gp_fcm_token';
+const FCM_TOKEN_PROJECT_KEY = 'gp_fcm_project';
 
 function urlBase64ToUint8Array(base64String: string): ArrayBuffer {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
@@ -23,6 +35,32 @@ function uint8ToBase64Url(buffer: ArrayBuffer | null): string {
   return window.btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
+function detectDeviceLabel(): string {
+  if (typeof navigator === 'undefined') return 'Web Browser';
+  const ua = navigator.userAgent;
+  const os = /Android/i.test(ua)
+    ? 'Android'
+    : /iPhone|iPad|iPod/i.test(ua)
+    ? 'iOS'
+    : /Windows/i.test(ua)
+    ? 'Windows'
+    : /Mac/i.test(ua)
+    ? 'macOS'
+    : /Linux/i.test(ua)
+    ? 'Linux'
+    : 'Device';
+  const browser = /Edg\//i.test(ua)
+    ? 'Edge'
+    : /Chrome\//i.test(ua)
+    ? 'Chrome'
+    : /Firefox\//i.test(ua)
+    ? 'Firefox'
+    : /Safari\//i.test(ua)
+    ? 'Safari'
+    : 'Browser';
+  return `${browser} (${os})`;
+}
+
 export function isNotificationSupported(): boolean {
   return typeof window !== 'undefined' && 'Notification' in window;
 }
@@ -30,6 +68,17 @@ export function isNotificationSupported(): boolean {
 export function getBrowserPermission(): NotificationPermission | 'unsupported' {
   if (!isNotificationSupported()) return 'unsupported';
   return Notification.permission;
+}
+
+export function getStoredFcmToken(): { token: string | null; projectId: string | null } {
+  try {
+    return {
+      token: window.localStorage.getItem(FCM_TOKEN_STORAGE_KEY),
+      projectId: window.localStorage.getItem(FCM_TOKEN_PROJECT_KEY),
+    };
+  } catch {
+    return { token: null, projectId: null };
+  }
 }
 
 export async function getServiceWorkerRegistration(): Promise<ServiceWorkerRegistration | null> {
@@ -55,9 +104,55 @@ export async function getCurrentPushSubscription(): Promise<PushSubscription | n
   }
 }
 
+async function getFirebaseMessagingInstance(config: FcmClientConfig) {
+  const [{ initializeApp, getApps }, messagingMod] = await Promise.all([
+    import('@firebase/app'),
+    import('@firebase/messaging'),
+  ]);
+
+  const supported = await messagingMod.isSupported().catch(() => false);
+  if (!supported) {
+    throw new Error('هذا المتصفح لا يدعم Firebase Cloud Messaging (تأكد من استخدام HTTPS).');
+  }
+
+  const appName = `gp-fcm-${config.projectId}`;
+  const existingApp = getApps().find((a) => a.name === appName);
+  const app =
+    existingApp ||
+    initializeApp(
+      {
+        apiKey: config.apiKey,
+        authDomain: config.authDomain || `${config.projectId}.firebaseapp.com`,
+        projectId: config.projectId,
+        messagingSenderId: config.messagingSenderId,
+        appId: config.appId,
+      },
+      appName
+    );
+
+  const messaging = messagingMod.getMessaging(app);
+  return { messaging, messagingMod };
+}
+
+export async function obtainFcmToken(
+  config: FcmClientConfig,
+  swReg: ServiceWorkerRegistration
+): Promise<string> {
+  const { messaging, messagingMod } = await getFirebaseMessagingInstance(config);
+  const token = await messagingMod.getToken(messaging, {
+    vapidKey: config.vapidKey,
+    serviceWorkerRegistration: swReg,
+  });
+  if (!token) {
+    throw new Error('لم يتمكن Firebase من إصدار رمز إشعارات لهذا الجهاز.');
+  }
+  return token;
+}
+
 export async function enableDeviceAndBrowserNotifications(): Promise<{
   mode: BrowserPushMode;
   subscribedPush: boolean;
+  fcmError?: string;
 }> {
   if (!isNotificationSupported()) {
     return { mode: 'unsupported', subscribedPush: false };
@@ -72,16 +167,47 @@ export async function enableDeviceAndBrowserNotifications(): Promise<{
     return { mode: 'denied', subscribedPush: false };
   }
 
-  // Register Service Worker & attempt full background Web Push subscription
   const reg = await getServiceWorkerRegistration();
+  let fcmError: string | undefined;
+
   if (reg && 'pushManager' in reg) {
     try {
-      const { vapidPublicKey } = await adminApi.getPushStatus();
+      const status = await adminApi.getPushStatus();
+
+      // 1. Prefer official Firebase Cloud Messaging (FCM v1) when configured
+      if (status.fcm?.webConfigured && status.fcm?.serverConfigured) {
+        try {
+          const fcmToken = await obtainFcmToken(status.fcm.config, reg);
+          await adminApi.subscribeFcmToken({
+            token: fcmToken,
+            deviceLabel: detectDeviceLabel(),
+            platform: 'web',
+          });
+          try {
+            window.localStorage.setItem(FCM_TOKEN_STORAGE_KEY, fcmToken);
+            window.localStorage.setItem(FCM_TOKEN_PROJECT_KEY, status.fcm.config.projectId);
+          } catch {
+            // ignore storage errors
+          }
+
+          // Remove legacy VAPID endpoint record from DB only (do NOT call pushManager.unsubscribe!)
+          const currentSub = await reg.pushManager.getSubscription().catch(() => null);
+          if (currentSub?.endpoint) {
+            await adminApi.unsubscribePush(currentSub.endpoint).catch(() => {});
+          }
+
+          return { mode: 'fcm', subscribedPush: true };
+        } catch (err) {
+          fcmError = err instanceof Error ? err.message : 'تعذر ربط Firebase FCM';
+        }
+      }
+
+      // 2. Fallback to built-in Native Web Push (VAPID)
       let sub = await reg.pushManager.getSubscription();
       if (!sub) {
         sub = await reg.pushManager.subscribe({
           userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
+          applicationServerKey: urlBase64ToUint8Array(status.vapidPublicKey),
         });
       }
       const p256dh = uint8ToBase64Url(sub.getKey('p256dh'));
@@ -91,14 +217,14 @@ export async function enableDeviceAndBrowserNotifications(): Promise<{
           endpoint: sub.endpoint,
           keys: { p256dh, auth },
         });
-        return { mode: 'push', subscribedPush: true };
+        return { mode: 'push', subscribedPush: true, fcmError };
       }
     } catch {
-      // Fall back gracefully to foreground/background-tab Notification API
+      // Fall back gracefully to Notification API
     }
   }
 
-  return { mode: 'browser_only', subscribedPush: false };
+  return { mode: 'browser_only', subscribedPush: false, fcmError };
 }
 
 export async function syncExistingPushSubscription(): Promise<boolean> {
@@ -106,7 +232,27 @@ export async function syncExistingPushSubscription(): Promise<boolean> {
     return false;
   }
   try {
-    const sub = await getCurrentPushSubscription();
+    const reg = await getServiceWorkerRegistration();
+    if (!reg || !('pushManager' in reg)) return false;
+
+    const status = await adminApi.getPushStatus();
+    if (status.fcm?.webConfigured && status.fcm?.serverConfigured) {
+      const fcmToken = await obtainFcmToken(status.fcm.config, reg);
+      await adminApi.subscribeFcmToken({
+        token: fcmToken,
+        deviceLabel: detectDeviceLabel(),
+        platform: 'web',
+      });
+      try {
+        window.localStorage.setItem(FCM_TOKEN_STORAGE_KEY, fcmToken);
+        window.localStorage.setItem(FCM_TOKEN_PROJECT_KEY, status.fcm.config.projectId);
+      } catch {
+        // ignore
+      }
+      return true;
+    }
+
+    const sub = await reg.pushManager.getSubscription();
     if (!sub) return false;
     const p256dh = uint8ToBase64Url(sub.getKey('p256dh'));
     const auth = uint8ToBase64Url(sub.getKey('auth'));
@@ -124,6 +270,20 @@ export async function syncExistingPushSubscription(): Promise<boolean> {
 }
 
 export async function disableDeviceNotifications(): Promise<void> {
+  const { token: storedToken } = getStoredFcmToken();
+  if (storedToken) {
+    await adminApi.unsubscribeFcmToken(storedToken).catch(() => {});
+  } else {
+    await adminApi.unsubscribeFcmToken().catch(() => {});
+  }
+
+  try {
+    window.localStorage.removeItem(FCM_TOKEN_STORAGE_KEY);
+    window.localStorage.removeItem(FCM_TOKEN_PROJECT_KEY);
+  } catch {
+    // ignore
+  }
+
   const sub = await getCurrentPushSubscription();
   if (sub) {
     const endpoint = sub.endpoint;
@@ -213,4 +373,34 @@ export function playNotificationChime(): void {
   } catch {
     // ignore autoplay audio restrictions
   }
+}
+
+export function parseFirebaseWebConfigSnippet(rawText: string): Partial<FcmClientConfig> | null {
+  const text = rawText.trim();
+  if (!text) return null;
+
+  const extractField = (key: string) => {
+    const regex = new RegExp(`["']?${key}["']?\\s*:\\s*["']([^"']+)["']`, 'i');
+    return text.match(regex)?.[1]?.trim() || '';
+  };
+
+  const apiKey = extractField('apiKey');
+  const authDomain = extractField('authDomain');
+  const projectId = extractField('projectId');
+  const messagingSenderId = extractField('messagingSenderId');
+  const appId = extractField('appId');
+  const vapidKey = extractField('vapidKey');
+
+  if (!apiKey && !projectId && !messagingSenderId && !appId) {
+    return null;
+  }
+
+  return {
+    ...(apiKey ? { apiKey } : {}),
+    ...(authDomain ? { authDomain } : {}),
+    ...(projectId ? { projectId } : {}),
+    ...(messagingSenderId ? { messagingSenderId } : {}),
+    ...(appId ? { appId } : {}),
+    ...(vapidKey ? { vapidKey } : {}),
+  };
 }

@@ -236,9 +236,86 @@ export const adminApi = {
   deleteFaq: (id: number) =>
     apiRequest<{ success: boolean }>(`/api/admin/faqs/${id}`, { method: 'DELETE' }),
 
-  // Browser / Device Push Notifications
+  // Browser / Device Push & Firebase Cloud Messaging (FCM v1)
   getPushStatus: () =>
-    apiRequest<{ vapidPublicKey: string; subscribedDevicesCount: number }>('/api/admin/push/status'),
+    apiRequest<{
+      vapidPublicKey: string;
+      subscribedDevicesCount: number;
+      migrationsReady?: {
+        webPush: boolean;
+        fcm: boolean;
+      };
+      fcm: {
+        enabled: boolean;
+        webConfigured: boolean;
+        serverConfigured: boolean;
+        source: 'env' | 'database' | 'none';
+        maskedClientEmail: string;
+        subscribedTokensCount: number;
+        config: {
+          apiKey: string;
+          authDomain: string;
+          projectId: string;
+          messagingSenderId: string;
+          appId: string;
+          vapidKey: string;
+        };
+      };
+    }>('/api/admin/push/status'),
+
+  saveFirebaseConfig: (payload: {
+    apiKey: string;
+    authDomain?: string;
+    projectId: string;
+    messagingSenderId: string;
+    appId: string;
+    vapidKey: string;
+    serviceAccountJson?: string;
+    clientEmail?: string;
+    privateKey?: string;
+  }) =>
+    apiRequest<{
+      success: boolean;
+      fcm: {
+        enabled: boolean;
+        webConfigured: boolean;
+        serverConfigured: boolean;
+        source: 'env' | 'database' | 'none';
+        maskedClientEmail: string;
+        config: {
+          apiKey: string;
+          authDomain: string;
+          projectId: string;
+          messagingSenderId: string;
+          appId: string;
+          vapidKey: string;
+        };
+      };
+    }>('/api/admin/push/firebase-config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  clearFirebaseConfig: () =>
+    apiRequest<{ success: boolean }>('/api/admin/push/firebase-config', {
+      method: 'DELETE',
+    }),
+
+  subscribeFcmToken: (payload: {
+    token: string;
+    deviceLabel?: string;
+    platform?: 'web' | 'android' | 'ios';
+  }) =>
+    apiRequest<{ success: boolean }>('/api/admin/push/fcm/subscribe', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  unsubscribeFcmToken: (token?: string) =>
+    apiRequest<{ success: boolean }>('/api/admin/push/fcm/unsubscribe', {
+      method: 'POST',
+      body: JSON.stringify(token ? { token } : {}),
+    }),
 
   subscribePush: (subscription: {
     endpoint: string;
@@ -256,7 +333,16 @@ export const adminApi = {
     }),
 
   sendTestPush: () =>
-    apiRequest<{ sent: number; failed: number; removed: number }>('/api/admin/push/test', {
+    apiRequest<{
+      sent: number;
+      failed: number;
+      removed: number;
+      fcmSent?: number;
+      fcmFailed?: number;
+      webPushSent?: number;
+      webPushFailed?: number;
+      errorDetail?: string | null;
+    }>('/api/admin/push/test', {
       method: 'POST',
     }),
 };

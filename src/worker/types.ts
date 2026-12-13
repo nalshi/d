@@ -3,6 +3,15 @@ export interface Env {
   ASSETS: Fetcher;
   SESSION_SECRET?: string;
   APP_ENV?: string;
+  FIREBASE_API_KEY?: string;
+  FIREBASE_AUTH_DOMAIN?: string;
+  FIREBASE_PROJECT_ID?: string;
+  FIREBASE_MESSAGING_SENDER_ID?: string;
+  FIREBASE_APP_ID?: string;
+  FIREBASE_VAPID_KEY?: string;
+  FIREBASE_CLIENT_EMAIL?: string;
+  FIREBASE_PRIVATE_KEY?: string;
+  FIREBASE_SERVICE_ACCOUNT_JSON?: string;
 }
 
 export type AdminRole = 'super_admin' | 'admin' | 'editor';

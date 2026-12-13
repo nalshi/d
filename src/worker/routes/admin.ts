@@ -18,6 +18,13 @@ import {
   SETTING_GROUPS,
 } from '../services/settings';
 import {
+  broadcastFcmToAdmins,
+  clearFcmConfigInDb,
+  getFcmConfig,
+  parseServiceAccountJson,
+  saveFcmConfigToDb,
+} from '../services/fcmPush';
+import {
   getOrCreateVapidKeys,
   sendPushNotificationToSubscription,
   type PushSubscriptionRecord,
@@ -1185,7 +1192,7 @@ adminRoutes.delete('/faqs/:id', async (c) => {
 });
 
 // ---------------------------------------------------------------------------
-// 8. Browser / Device Web Push Subscriptions
+// 8. Browser / Device Web Push & Firebase Cloud Messaging (FCM v1)
 // ---------------------------------------------------------------------------
 const pushSubscriptionSchema = z.object({
   endpoint: z
@@ -1198,19 +1205,268 @@ const pushSubscriptionSchema = z.object({
   }),
 });
 
+const fcmTokenSchema = z.object({
+  token: z.string().trim().min(20, 'رمز Firebase Token غير صالح').max(4096),
+  deviceLabel: z.string().trim().max(120).optional(),
+  platform: z.enum(['web', 'android', 'ios']).optional(),
+});
+
+const firebaseConfigUpdateSchema = z.object({
+  apiKey: z.string().trim().min(10, 'يرجى إدخال Firebase apiKey الصحيح'),
+  authDomain: z.string().trim().optional(),
+  projectId: z
+    .string()
+    .trim()
+    .min(2, 'يرجى إدخال projectId الخاص بمشروع Firebase')
+    .regex(/^[a-z0-9-]+$/i, 'صيغة projectId غير صالحة'),
+  messagingSenderId: z.string().trim().min(4, 'يرجى إدخال messagingSenderId الصحيح'),
+  appId: z.string().trim().min(8, 'يرجى إدخال appId الصحيح'),
+  vapidKey: z.string().trim().min(20, 'يرجى إدخال Web Push Certificate (VAPID Key) من Firebase'),
+  serviceAccountJson: z.string().trim().optional(),
+  clientEmail: z.string().trim().optional(),
+  privateKey: z.string().trim().optional(),
+});
+
 adminRoutes.get('/push/status', async (c) => {
   const admin = c.get('admin')!;
   const vapid = await getOrCreateVapidKeys(c.env.DB);
-  const countRow = await c.env.DB.prepare(
-    'SELECT COUNT(*) AS cnt FROM push_subscriptions WHERE admin_id = ?'
-  )
-    .bind(admin.id)
-    .first<{ cnt: number }>();
+  const fcmConfig = await getFcmConfig(c.env.DB, c.env);
+
+  let subscribedDevicesCount = 0;
+  let webPushTableReady = true;
+  try {
+    const countRow = await c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM push_subscriptions WHERE admin_id = ?'
+    )
+      .bind(admin.id)
+      .first<{ cnt: number }>();
+    subscribedDevicesCount = countRow?.cnt ?? 0;
+  } catch {
+    webPushTableReady = false;
+  }
+
+  let fcmTokensCount = 0;
+  let fcmTableReady = true;
+  try {
+    const fcmRow = await c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM fcm_tokens WHERE admin_id = ?'
+    )
+      .bind(admin.id)
+      .first<{ cnt: number }>();
+    fcmTokensCount = fcmRow?.cnt ?? 0;
+  } catch {
+    fcmTableReady = false;
+  }
 
   return c.json({
     vapidPublicKey: vapid.publicKey,
-    subscribedDevicesCount: countRow?.cnt ?? 0,
+    subscribedDevicesCount,
+    migrationsReady: {
+      webPush: webPushTableReady,
+      fcm: fcmTableReady,
+    },
+    fcm: {
+      enabled: fcmConfig.enabled,
+      webConfigured: fcmConfig.webConfigured,
+      serverConfigured: fcmConfig.serverConfigured,
+      source: fcmConfig.source,
+      maskedClientEmail: fcmConfig.maskedClientEmail,
+      subscribedTokensCount: fcmTokensCount,
+      config: fcmConfig.webConfig,
+    },
   });
+});
+
+adminRoutes.put('/push/firebase-config', async (c) => {
+  const admin = c.get('admin')!;
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: 'صيغة البيانات غير صالحة' }, 400);
+  }
+
+  const parsed = firebaseConfigUpdateSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: parsed.error.issues[0]?.message ?? 'يرجى التحقق من حقول إعدادات Firebase' },
+      400
+    );
+  }
+
+  const data = parsed.data;
+  let clientEmail = data.clientEmail || '';
+  let privateKeyPem = data.privateKey || '';
+
+  if (data.serviceAccountJson) {
+    const sa = parseServiceAccountJson(data.serviceAccountJson);
+    if (!sa) {
+      return c.json(
+        {
+          error:
+            'ملف Service Account JSON غير صالح. تأكد من لصق محتوى ملف JSON بالكامل مع private_key و client_email.',
+        },
+        400
+      );
+    }
+    if (sa.projectId !== data.projectId) {
+      return c.json(
+        {
+          error: `project_id في ملف حساب الخدمة (${sa.projectId}) لا يطابق projectId المدخل (${data.projectId}).`,
+        },
+        400
+      );
+    }
+    clientEmail = sa.clientEmail;
+    privateKeyPem = sa.privateKeyPem;
+  }
+
+  if ((clientEmail && !privateKeyPem) || (!clientEmail && privateKeyPem)) {
+    return c.json(
+      { error: 'يجب إدخال كل من client_email و private_key معاً عند تحديث بيانات حساب الخدمة.' },
+      400
+    );
+  }
+
+  try {
+    await saveFcmConfigToDb(c.env.DB, {
+      apiKey: data.apiKey,
+      authDomain: data.authDomain,
+      projectId: data.projectId,
+      messagingSenderId: data.messagingSenderId,
+      appId: data.appId,
+      vapidKey: data.vapidKey,
+      clientEmail: clientEmail || undefined,
+      privateKeyPem: privateKeyPem || undefined,
+    });
+  } catch (err) {
+    return c.json(
+      {
+        error:
+          err instanceof Error
+            ? `تعذر التحقق من المفتاح الخاص لحساب الخدمة: ${err.message}`
+            : 'تعذر حفظ إعدادات Firebase',
+      },
+      400
+    );
+  }
+
+  await recordActivity(c.env.DB, {
+    adminId: admin.id,
+    adminName: admin.full_name,
+    actionType: 'firebase_push_configured',
+    entityType: 'platform_settings',
+    description: `تحديث إعدادات Firebase Cloud Messaging لمشروع ${data.projectId}`,
+    ipAddress: getClientIp(c),
+  });
+
+  const nextConfig = await getFcmConfig(c.env.DB, c.env);
+  return c.json({
+    success: true,
+    fcm: {
+      enabled: nextConfig.enabled,
+      webConfigured: nextConfig.webConfigured,
+      serverConfigured: nextConfig.serverConfigured,
+      source: nextConfig.source,
+      maskedClientEmail: nextConfig.maskedClientEmail,
+      config: nextConfig.webConfig,
+    },
+  });
+});
+
+adminRoutes.delete('/push/firebase-config', async (c) => {
+  const admin = c.get('admin')!;
+  await clearFcmConfigInDb(c.env.DB);
+  try {
+    await c.env.DB.prepare('DELETE FROM fcm_tokens').run();
+  } catch {
+    // ignore if table not migrated yet
+  }
+
+  await recordActivity(c.env.DB, {
+    adminId: admin.id,
+    adminName: admin.full_name,
+    actionType: 'firebase_push_cleared',
+    entityType: 'platform_settings',
+    description: 'حذف إعدادات Firebase Cloud Messaging من المنصة',
+    ipAddress: getClientIp(c),
+  });
+
+  return c.json({ success: true });
+});
+
+adminRoutes.post('/push/fcm/subscribe', async (c) => {
+  const admin = c.get('admin')!;
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: 'صيغة البيانات غير صالحة' }, 400);
+  }
+
+  const parsed = fcmTokenSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: parsed.error.issues[0]?.message ?? 'رمز Firebase Token غير صالح' },
+      400
+    );
+  }
+
+  const userAgent = c.req.header('User-Agent')?.slice(0, 250) ?? null;
+
+  try {
+    await c.env.DB.prepare(
+      `INSERT INTO fcm_tokens (admin_id, token, device_label, platform, user_agent)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(token) DO UPDATE SET
+         admin_id = excluded.admin_id,
+         device_label = excluded.device_label,
+         platform = excluded.platform,
+         user_agent = excluded.user_agent,
+         updated_at = datetime('now')`
+    )
+      .bind(
+        admin.id,
+        parsed.data.token,
+        parsed.data.deviceLabel || null,
+        parsed.data.platform || 'web',
+        userAgent
+      )
+      .run();
+  } catch {
+    return c.json(
+      { error: 'جدول fcm_tokens غير مهيأ بعد في قاعدة البيانات. يرجى تطبيق ترحيل 0004.' },
+      500
+    );
+  }
+
+  return c.json({ success: true }, 201);
+});
+
+adminRoutes.post('/push/fcm/unsubscribe', async (c) => {
+  const admin = c.get('admin')!;
+  let body: { token?: string } = {};
+  try {
+    body = (await c.req.json()) as { token?: string };
+  } catch {
+    // ignore
+  }
+
+  try {
+    if (body.token) {
+      await c.env.DB.prepare('DELETE FROM fcm_tokens WHERE admin_id = ? AND token = ?')
+        .bind(admin.id, body.token)
+        .run();
+    } else {
+      await c.env.DB.prepare('DELETE FROM fcm_tokens WHERE admin_id = ?')
+        .bind(admin.id)
+        .run();
+    }
+  } catch {
+    // ignore if table not created
+  }
+
+  return c.json({ success: true });
 });
 
 adminRoutes.post('/push/subscribe', async (c) => {
@@ -1233,18 +1489,25 @@ adminRoutes.post('/push/subscribe', async (c) => {
   const { endpoint, keys } = parsed.data;
   const userAgent = c.req.header('User-Agent')?.slice(0, 250) ?? null;
 
-  await c.env.DB.prepare(
-    `INSERT INTO push_subscriptions (admin_id, endpoint, p256dh, auth, user_agent)
-     VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(endpoint) DO UPDATE SET
-       admin_id = excluded.admin_id,
-       p256dh = excluded.p256dh,
-       auth = excluded.auth,
-       user_agent = excluded.user_agent,
-       updated_at = datetime('now')`
-  )
-    .bind(admin.id, endpoint, keys.p256dh, keys.auth, userAgent)
-    .run();
+  try {
+    await c.env.DB.prepare(
+      `INSERT INTO push_subscriptions (admin_id, endpoint, p256dh, auth, user_agent)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(endpoint) DO UPDATE SET
+         admin_id = excluded.admin_id,
+         p256dh = excluded.p256dh,
+         auth = excluded.auth,
+         user_agent = excluded.user_agent,
+         updated_at = datetime('now')`
+    )
+      .bind(admin.id, endpoint, keys.p256dh, keys.auth, userAgent)
+      .run();
+  } catch {
+    return c.json(
+      { error: 'جدول push_subscriptions غير مهيأ بعد في قاعدة البيانات. يرجى تطبيق الترحيلات.' },
+      500
+    );
+  }
 
   return c.json({ success: true }, 201);
 });
@@ -1258,16 +1521,20 @@ adminRoutes.post('/push/unsubscribe', async (c) => {
     // ignore
   }
 
-  if (body.endpoint) {
-    await c.env.DB.prepare(
-      'DELETE FROM push_subscriptions WHERE admin_id = ? AND endpoint = ?'
-    )
-      .bind(admin.id, body.endpoint)
-      .run();
-  } else {
-    await c.env.DB.prepare('DELETE FROM push_subscriptions WHERE admin_id = ?')
-      .bind(admin.id)
-      .run();
+  try {
+    if (body.endpoint) {
+      await c.env.DB.prepare(
+        'DELETE FROM push_subscriptions WHERE admin_id = ? AND endpoint = ?'
+      )
+        .bind(admin.id, body.endpoint)
+        .run();
+    } else {
+      await c.env.DB.prepare('DELETE FROM push_subscriptions WHERE admin_id = ?')
+        .bind(admin.id)
+        .run();
+    }
+  } catch {
+    // ignore
   }
 
   return c.json({ success: true });
@@ -1275,44 +1542,68 @@ adminRoutes.post('/push/unsubscribe', async (c) => {
 
 adminRoutes.post('/push/test', async (c) => {
   const admin = c.get('admin')!;
-  const { results: subs } = await c.env.DB.prepare(
-    'SELECT id, admin_id, endpoint, p256dh, auth FROM push_subscriptions WHERE admin_id = ?'
-  )
-    .bind(admin.id)
-    .all<PushSubscriptionRecord>();
+  const origin = new URL(c.req.url).origin;
+  const testPayload = {
+    title: 'إشعار تجريبي — المنصة العالمية',
+    body: 'تم ربط الإشعارات بنجاح! ستصلك التنبيهات حتى عند إغلاق لوحة التحكم أو الخروج منها.',
+    url: '/admin/notifications',
+    tag: 'gp-test-push',
+  };
 
-  if (subs.length === 0) {
+  let subs: PushSubscriptionRecord[] = [];
+  try {
+    const res = await c.env.DB.prepare(
+      'SELECT id, admin_id, endpoint, p256dh, auth FROM push_subscriptions WHERE admin_id = ?'
+    )
+      .bind(admin.id)
+      .all<PushSubscriptionRecord>();
+    subs = res.results;
+  } catch {
+    subs = [];
+  }
+
+  const fcmResult = await broadcastFcmToAdmins(
+    c.env.DB,
+    c.env,
+    testPayload,
+    { adminId: admin.id, origin }
+  );
+
+  let fcmCount = 0;
+  try {
+    const fcmRow = await c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM fcm_tokens WHERE admin_id = ?'
+    )
+      .bind(admin.id)
+      .first<{ cnt: number }>();
+    fcmCount = fcmRow?.cnt ?? 0;
+  } catch {
+    fcmCount = 0;
+  }
+
+  if (subs.length === 0 && fcmCount === 0) {
     return c.json(
-      { error: 'لا توجد أجهزة مفعّلة لهذا الحساب حالياً. قم بتفعيل إشعارات المتصفح أولاً.' },
+      { error: 'لا توجد أجهزة مفعّلة لهذا الحساب حالياً. قم بتفعيل إشعارات الجهاز أولاً.' },
       400
     );
   }
 
   const vapid = await getOrCreateVapidKeys(c.env.DB);
-  let sent = 0;
-  let failed = 0;
+  let webPushSent = 0;
+  let webPushFailed = 0;
   const expiredIds: number[] = [];
 
   await Promise.all(
     subs.map(async (sub) => {
       try {
-        const res = await sendPushNotificationToSubscription(
-          sub,
-          {
-            title: 'إشعار تجريبي — المنصة العالمية',
-            body: 'تم ربط إشعارات الجهاز والمتصفح بنجاح، ستصلك تنبيهات فورية عند كل تسجيل جديد.',
-            url: '/admin/notifications',
-            tag: 'gp-test-push',
-          },
-          vapid
-        );
-        if (res.ok) sent++;
+        const res = await sendPushNotificationToSubscription(sub, testPayload, vapid);
+        if (res.ok) webPushSent++;
         else {
-          failed++;
+          webPushFailed++;
           if (res.expired) expiredIds.push(sub.id);
         }
       } catch {
-        failed++;
+        webPushFailed++;
       }
     })
   );
@@ -1325,6 +1616,15 @@ adminRoutes.post('/push/test', async (c) => {
     );
   }
 
-  return c.json({ sent, failed, removed: expiredIds.length });
+  return c.json({
+    sent: fcmResult.sent + webPushSent,
+    failed: fcmResult.failed + webPushFailed,
+    removed: fcmResult.removed + expiredIds.length,
+    fcmSent: fcmResult.sent,
+    fcmFailed: fcmResult.failed,
+    webPushSent,
+    webPushFailed,
+    errorDetail: fcmResult.firstError || null,
+  });
 });
 

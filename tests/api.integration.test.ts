@@ -68,6 +68,7 @@ describe('Global Platform Full API & D1 Integration Suite', () => {
       '0001_initial_schema.sql',
       '0002_seed_initial_content.sql',
       '0003_push_subscriptions.sql',
+      '0004_fcm_tokens.sql',
     ];
     for (const file of migrationFiles) {
       const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf-8');
@@ -598,5 +599,101 @@ describe('Global Platform Full API & D1 Integration Suite', () => {
     const statusAfterUnsub = await req('/api/admin/push/status', { cookie: adminCookie });
     const afterUnsubBody = (await statusAfterUnsub.json()) as { subscribedDevicesCount: number };
     expect(afterUnsubBody.subscribedDevicesCount).toBe(0);
+  });
+
+  it('Admin Firebase Cloud Messaging (FCM v1) config persistence, key privacy, and token registration', async () => {
+    // Generate real RSA-2048 PKCS#8 private key to test Service Account validation end-to-end
+    const rsaKeys = (await crypto.subtle.generateKey(
+      {
+        name: 'RSASSA-PKCS1-v1_5',
+        modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: 'SHA-256',
+      },
+      true,
+      ['sign', 'verify']
+    )) as CryptoKeyPair;
+
+    const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', rsaKeys.privateKey));
+    let bin = '';
+    for (let i = 0; i < pkcs8.length; i++) bin += String.fromCharCode(pkcs8[i]);
+    const pem = `-----BEGIN PRIVATE KEY-----\n${btoa(bin)}\n-----END PRIVATE KEY-----`;
+
+    const serviceAccountJson = JSON.stringify({
+      type: 'service_account',
+      project_id: 'gp-fcm-test',
+      client_email: 'firebase-adminsdk-abc@gp-fcm-test.iam.gserviceaccount.com',
+      private_key: pem,
+    });
+
+    const saveRes = await req('/api/admin/push/firebase-config', {
+      method: 'PUT',
+      cookie: adminCookie,
+      csrf: adminCsrf,
+      body: JSON.stringify({
+        apiKey: 'AIzaSyDemoPublicWebApiKey12345',
+        authDomain: 'gp-fcm-test.firebaseapp.com',
+        projectId: 'gp-fcm-test',
+        messagingSenderId: '102030405060',
+        appId: '1:102030405060:web:abcdef123456',
+        vapidKey: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8',
+        serviceAccountJson,
+      }),
+    });
+    expect(saveRes.status).toBe(200);
+    const saveBodyText = await saveRes.text();
+    expect(saveBodyText).not.toContain('BEGIN PRIVATE KEY');
+
+    const statusRes = await req('/api/admin/push/status', { cookie: adminCookie });
+    expect(statusRes.status).toBe(200);
+    const statusText = await statusRes.text();
+    expect(statusText).not.toContain('BEGIN PRIVATE KEY');
+    const statusJson = JSON.parse(statusText) as {
+      fcm: { enabled: boolean; serverConfigured: boolean; webConfigured: boolean; config: { projectId: string } };
+    };
+    expect(statusJson.fcm.enabled).toBe(true);
+    expect(statusJson.fcm.webConfigured).toBe(true);
+    expect(statusJson.fcm.serverConfigured).toBe(true);
+    expect(statusJson.fcm.config.projectId).toBe('gp-fcm-test');
+
+    // Public bootstrap must NEVER expose any FCM credentials
+    const bootRes = await req('/api/public/bootstrap');
+    const bootText = await bootRes.text();
+    expect(bootText).not.toContain('BEGIN PRIVATE KEY');
+    expect(bootText).not.toContain('firebase-adminsdk-abc');
+
+    // Subscribe & unsubscribe FCM token
+    const tokenRes = await req('/api/admin/push/fcm/subscribe', {
+      method: 'POST',
+      cookie: adminCookie,
+      csrf: adminCsrf,
+      body: JSON.stringify({
+        token: 'fcm-device-token-example-long-enough-1234567890',
+        deviceLabel: 'Chrome (Windows)',
+        platform: 'web',
+      }),
+    });
+    expect(tokenRes.status).toBe(201);
+
+    const statusAfterToken = await req('/api/admin/push/status', { cookie: adminCookie });
+    const tokenStatusJson = (await statusAfterToken.json()) as {
+      fcm: { subscribedTokensCount: number };
+    };
+    expect(tokenStatusJson.fcm.subscribedTokensCount).toBe(1);
+
+    // Clear Firebase config
+    const clearRes = await req('/api/admin/push/firebase-config', {
+      method: 'DELETE',
+      cookie: adminCookie,
+      csrf: adminCsrf,
+    });
+    expect(clearRes.status).toBe(200);
+
+    const afterClear = await req('/api/admin/push/status', { cookie: adminCookie });
+    const afterClearJson = (await afterClear.json()) as {
+      fcm: { enabled: boolean; subscribedTokensCount: number };
+    };
+    expect(afterClearJson.fcm.enabled).toBe(false);
+    expect(afterClearJson.fcm.subscribedTokensCount).toBe(0);
   });
 });

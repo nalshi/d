@@ -3,6 +3,7 @@ import type { AppVariables, Env, FaqRow, TrainingFieldRow } from '../types';
 import { getClientIp } from '../auth/session';
 import { generateCandidateRequestNumber } from '../services/requestNumber';
 import { computeRegistrationStatus, getPlatformSettings, parsePillars } from '../services/settings';
+import { broadcastFcmToAdmins } from '../services/fcmPush';
 import { broadcastPushNotificationToAdmins } from '../services/webPush';
 import {
   normalizeYemenPhone,
@@ -366,12 +367,23 @@ publicRoutes.post('/registrations', async (c) => {
     .bind(registrationId)
     .first<{ created_at: string }>();
 
-  const pushPromise = broadcastPushNotificationToAdmins(c.env.DB, {
+  const origin = new URL(c.req.url).origin;
+  const pushPayload = {
     title: 'طلب تسجيل جديد — المنصة العالمية',
     body: `${data.full_name} — ${field.name} (${requestNumber})`,
     url: `/admin/registrations/${registrationId}`,
     tag: `gp-reg-${registrationId}`,
-  }).catch(() => {});
+  };
+
+  const pushPromise = Promise.allSettled([
+    broadcastFcmToAdmins(
+      c.env.DB,
+      c.env,
+      { ...pushPayload, registrationId },
+      { origin }
+    ),
+    broadcastPushNotificationToAdmins(c.env.DB, pushPayload),
+  ]);
 
   try {
     c.executionCtx.waitUntil(pushPromise);

@@ -2,3 +2,11 @@
 # NEVER commit .dev.vars to version control.
 SESSION_SECRET=replace-with-a-strong-random-64-char-secret-for-local-development
 APP_ENV=development
+
+# Optional: Firebase Cloud Messaging (FCM v1) credentials (can also be configured in Admin UI /admin/notifications)
+# FIREBASE_PROJECT_ID=
+# FIREBASE_API_KEY=
+# FIREBASE_MESSAGING_SENDER_ID=
+# FIREBASE_APP_ID=
+# FIREBASE_VAPID_KEY=
+# FIREBASE_SERVICE_ACCOUNT_JSON=

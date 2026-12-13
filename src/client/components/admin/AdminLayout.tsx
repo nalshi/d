@@ -89,7 +89,22 @@ function AdminShell() {
     const interval = setInterval(() => {
       void fetchNotifications();
     }, 10_000);
-    return () => clearInterval(interval);
+
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'GP_PUSH_NOTIFICATION') {
+        void fetchNotifications();
+      }
+    };
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
+
+    return () => {
+      clearInterval(interval);
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
+    };
   }, [adminId, fetchNotifications]);
 
   useEffect(() => {
