@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
@@ -31,9 +31,14 @@ function AdminShell() {
   const [notifications, setNotifications] = useState<AdminNotification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const latestNotifIdRef = useRef<number | null>(null);
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
+  const adminId = admin?.id;
 
   const fetchNotifications = useCallback(async () => {
-    if (!admin) return;
+    if (!adminId) return;
     try {
       const res = await adminApi.getNotifications({ limit: 15 });
       setNotifications(res.notifications);
@@ -46,7 +51,7 @@ function AdminShell() {
           newest.id > latestNotifIdRef.current &&
           newest.is_read === 0
         ) {
-          showToast(
+          showToastRef.current(
             `${newest.participant_name} — ${newest.training_field_name}`,
             'notification',
             'تسجيل جديد في المنصة'
@@ -65,7 +70,7 @@ function AdminShell() {
             body: `${newest.participant_name} — ${newest.training_field_name}`,
             url: `/admin/registrations/${newest.registration_id}`,
             tag: `gp-reg-${newest.registration_id}`,
-            onNavigate: (url) => navigate(url),
+            onNavigate: (url) => navigateRef.current(url),
           });
         }
         latestNotifIdRef.current = newest.id;
@@ -75,17 +80,17 @@ function AdminShell() {
     } catch {
       // ignore transient network polling failure
     }
-  }, [admin, showToast, navigate]);
+  }, [adminId]);
 
   useEffect(() => {
-    if (!admin) return;
+    if (!adminId) return;
     void syncExistingPushSubscription();
-    fetchNotifications();
+    void fetchNotifications();
     const interval = setInterval(() => {
-      fetchNotifications();
+      void fetchNotifications();
     }, 10_000);
     return () => clearInterval(interval);
-  }, [admin, fetchNotifications]);
+  }, [adminId, fetchNotifications]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -113,6 +118,14 @@ function AdminShell() {
     setUnreadCount(res.unreadCount);
     setNotifications((prev) => prev.map((n) => ({ ...n, is_read: 1 })));
   };
+
+  const outletContext = useMemo<AdminOutletContext>(
+    () => ({
+      refreshNotifications: fetchNotifications,
+      unreadCount,
+    }),
+    [fetchNotifications, unreadCount]
+  );
 
   if (loading) {
     return (
@@ -146,12 +159,7 @@ function AdminShell() {
         />
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1600px] w-full mx-auto">
-          <Outlet
-            context={{
-              refreshNotifications: fetchNotifications,
-              unreadCount,
-            }}
-          />
+          <Outlet context={outletContext} />
         </main>
       </div>
 

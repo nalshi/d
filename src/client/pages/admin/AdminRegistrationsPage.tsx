@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowUpDown,
@@ -8,6 +8,7 @@ import {
   FileSpreadsheet,
   Filter,
   Inbox,
+  Loader2,
   Search,
   Trash2,
   X,
@@ -40,6 +41,7 @@ export function AdminRegistrationsPage() {
   const [fields, setFields] = useState<TrainingField[]>([]);
   const [universities, setUniversities] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [exporting, setExporting] = useState(false);
 
   // Filter & Sort state
@@ -65,6 +67,12 @@ export function AdminRegistrationsPage() {
   const [deletingItem, setDeletingItem] = useState<AdminRegistrationItem | null>(null);
   const [deletingLoading, setDeletingLoading] = useState(false);
 
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
+  const hasLoadedOnceRef = useRef(false);
+  const requestSeqRef = useRef(0);
+  const prevSearchRef = useRef(search);
+
   const loadFields = useCallback(async () => {
     try {
       const res = await adminApi.getFields();
@@ -75,7 +83,12 @@ export function AdminRegistrationsPage() {
   }, []);
 
   const loadRegistrations = useCallback(async () => {
-    setLoading(true);
+    const seq = ++requestSeqRef.current;
+    if (!hasLoadedOnceRef.current) {
+      setLoading(true);
+    } else {
+      setRefreshing(true);
+    }
     try {
       const res = await adminApi.getRegistrations({
         search: search.trim() || undefined,
@@ -90,13 +103,22 @@ export function AdminRegistrationsPage() {
         page,
         page_size: 15,
       });
+      if (seq !== requestSeqRef.current) return;
+      hasLoadedOnceRef.current = true;
       setRegistrations(res.registrations);
       setPagination(res.pagination);
       setUniversities(res.universities);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'تعذر تحميل المسجلين', 'error');
+      if (seq !== requestSeqRef.current) return;
+      showToastRef.current(
+        err instanceof Error ? err.message : 'تعذر تحميل المسجلين',
+        'error'
+      );
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [
     search,
@@ -109,19 +131,31 @@ export function AdminRegistrationsPage() {
     sortBy,
     sortDir,
     page,
-    showToast,
   ]);
 
   useEffect(() => {
-    loadFields();
+    void loadFields();
   }, [loadFields]);
 
   useEffect(() => {
+    const searchChanged = prevSearchRef.current !== search;
+    prevSearchRef.current = search;
+
+    if (!searchChanged) {
+      void loadRegistrations();
+      return () => {
+        requestSeqRef.current += 1;
+      };
+    }
+
     const timer = setTimeout(() => {
-      loadRegistrations();
+      void loadRegistrations();
     }, 220);
-    return () => clearTimeout(timer);
-  }, [loadRegistrations]);
+    return () => {
+      clearTimeout(timer);
+      requestSeqRef.current += 1;
+    };
+  }, [loadRegistrations, search]);
 
   const resetFilters = () => {
     setSearch('');
@@ -386,7 +420,13 @@ export function AdminRegistrationsPage() {
       </div>
 
       {/* Data Table */}
-      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs overflow-hidden">
+      <div className="relative rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs overflow-hidden">
+        {refreshing && !loading && (
+          <div className="pointer-events-none absolute top-3 left-3 z-20 inline-flex items-center gap-1.5 rounded-full border border-[#1769AA]/20 bg-white/95 dark:bg-slate-800/95 px-3 py-1 text-[11px] font-bold text-[#1769AA] dark:text-[#18A6A6] shadow-xs backdrop-blur-xs">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <span>جاري التحديث...</span>
+          </div>
+        )}
         {loading ? (
           <TableSkeleton rows={8} />
         ) : registrations.length === 0 ? (

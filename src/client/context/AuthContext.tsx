@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { adminApi } from '../services/adminApi';
 import { setCsrfToken } from '../services/api';
 import type { AdminUser } from '../types';
@@ -58,11 +58,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  return (
-    <AuthContext.Provider value={{ admin, loading, login, logout, refreshAuth }}>
-      {children}
-    </AuthContext.Provider>
+  const value = useMemo(
+    () => ({ admin, loading, login, logout, refreshAuth }),
+    [admin, loading, login, logout, refreshAuth]
   );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {

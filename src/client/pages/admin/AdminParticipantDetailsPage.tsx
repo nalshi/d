@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom';
 import {
   ArrowRight,
@@ -46,26 +46,47 @@ export function AdminParticipantDetailsPage() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
+  const refreshNotificationsRef = useRef(outletCtx?.refreshNotifications);
+  refreshNotificationsRef.current = outletCtx?.refreshNotifications;
+  const loadedIdRef = useRef<string | null>(null);
+  const requestSeqRef = useRef(0);
+
   const loadData = useCallback(async () => {
     if (!id) return;
-    setLoading(true);
+    const seq = ++requestSeqRef.current;
+    if (loadedIdRef.current !== id) {
+      setLoading(true);
+    }
     try {
       const [regRes, fieldsRes] = await Promise.all([
         adminApi.getRegistration(id, true),
         adminApi.getFields(),
       ]);
+      if (seq !== requestSeqRef.current) return;
+      loadedIdRef.current = id;
       setRecord(regRes.registration);
       setFields(fieldsRes.fields);
-      outletCtx?.refreshNotifications();
+      void refreshNotificationsRef.current?.();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'تعذر تحميل بيانات المشارك', 'error');
+      if (seq !== requestSeqRef.current) return;
+      showToastRef.current(
+        err instanceof Error ? err.message : 'تعذر تحميل بيانات المشارك',
+        'error'
+      );
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [id, showToast, outletCtx]);
+  }, [id]);
 
   useEffect(() => {
-    loadData();
+    void loadData();
+    return () => {
+      requestSeqRef.current += 1;
+    };
   }, [loadData]);
 
   const handleEditSave = async (

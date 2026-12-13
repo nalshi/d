@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
 type ThemeMode = 'light' | 'dark';
 
@@ -31,10 +31,15 @@ export function AdminThemeProvider({ children }: { children: React.ReactNode }) 
     }
   }, [mode]);
 
-  const toggle = () => setMode((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  const toggle = useCallback(
+    () => setMode((prev) => (prev === 'dark' ? 'light' : 'dark')),
+    []
+  );
+
+  const value = useMemo(() => ({ mode, toggle, setMode }), [mode, toggle]);
 
   return (
-    <ThemeContext.Provider value={{ mode, toggle, setMode }}>
+    <ThemeContext.Provider value={value}>
       <div className={mode === 'dark' ? 'dark' : ''}>{children}</div>
     </ThemeContext.Provider>
   );
