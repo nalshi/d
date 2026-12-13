@@ -14,7 +14,7 @@ binding = "DB"
 database_name = "global-platform-db"
 # Replace with your actual Cloudflare D1 database_id after running:
 # npx wrangler d1 create global-platform-db
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "abadc50b-81b9-45e1-85a6-e7f3b1ce60b6"
 migrations_dir = "migrations"
 
 [vars]
