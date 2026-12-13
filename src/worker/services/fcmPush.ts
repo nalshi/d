@@ -221,39 +221,39 @@ export async function getFcmConfig(
     : null;
 
   const projectId = (
-    env?.FIREBASE_PROJECT_ID ||
-    envSa?.projectId ||
     map.get('fcm_project_id') ||
+    envSa?.projectId ||
+    env?.FIREBASE_PROJECT_ID ||
     ''
   ).trim();
 
   const webConfig: FcmWebConfig = {
-    apiKey: (env?.FIREBASE_API_KEY || map.get('fcm_api_key') || '').trim(),
+    apiKey: (map.get('fcm_api_key') || env?.FIREBASE_API_KEY || '').trim(),
     authDomain: (
-      env?.FIREBASE_AUTH_DOMAIN ||
       map.get('fcm_auth_domain') ||
+      env?.FIREBASE_AUTH_DOMAIN ||
       (projectId ? `${projectId}.firebaseapp.com` : '')
     ).trim(),
     projectId,
     messagingSenderId: (
-      env?.FIREBASE_MESSAGING_SENDER_ID ||
       map.get('fcm_messaging_sender_id') ||
+      env?.FIREBASE_MESSAGING_SENDER_ID ||
       ''
     ).trim(),
-    appId: (env?.FIREBASE_APP_ID || map.get('fcm_app_id') || '').trim(),
-    vapidKey: (env?.FIREBASE_VAPID_KEY || map.get('fcm_vapid_key') || '').trim(),
+    appId: (map.get('fcm_app_id') || env?.FIREBASE_APP_ID || '').trim(),
+    vapidKey: (map.get('fcm_vapid_key') || env?.FIREBASE_VAPID_KEY || '').trim(),
   };
 
   const clientEmail = (
-    env?.FIREBASE_CLIENT_EMAIL ||
-    envSa?.clientEmail ||
     map.get('fcm_client_email') ||
+    envSa?.clientEmail ||
+    env?.FIREBASE_CLIENT_EMAIL ||
     ''
   ).trim();
   const privateKeyPem = normalizePemPrivateKey(
-    env?.FIREBASE_PRIVATE_KEY ||
+    map.get('fcm_private_key') ||
       envSa?.privateKeyPem ||
-      map.get('fcm_private_key') ||
+      env?.FIREBASE_PRIVATE_KEY ||
       ''
   );
 
@@ -272,13 +272,11 @@ export async function getFcmConfig(
       privateKeyPem.includes('END PRIVATE KEY')
   );
 
-  const hasEnvValues = Boolean(
-    env?.FIREBASE_SERVICE_ACCOUNT_JSON ||
-      env?.FIREBASE_PROJECT_ID ||
-      env?.FIREBASE_API_KEY
-  );
+  const hasEnvSecrets = Boolean(env?.FIREBASE_SERVICE_ACCOUNT_JSON || env?.FIREBASE_PRIVATE_KEY);
   const hasDbValues = map.size > 0;
-  const source: ResolvedFcmConfig['source'] = hasEnvValues
+  const source: ResolvedFcmConfig['source'] = map.has('fcm_private_key')
+    ? 'database'
+    : hasEnvSecrets
     ? 'env'
     : hasDbValues
     ? 'database'

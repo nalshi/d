@@ -70,6 +70,7 @@ export function AdminNotificationsPage() {
 
   // Firebase Configuration Form state
   const [fcmPanelOpen, setFcmPanelOpen] = useState(false);
+  const autoOpenedFcmRef = useRef(false);
   const [quickSnippet, setQuickSnippet] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [authDomain, setAuthDomain] = useState('');
@@ -115,6 +116,11 @@ export function AdminNotificationsPage() {
         setMessagingSenderId((prev) => prev || status.fcm.config.messagingSenderId || '');
         setAppId((prev) => prev || status.fcm.config.appId || '');
         setVapidKey((prev) => prev || status.fcm.config.vapidKey || '');
+
+        if (!autoOpenedFcmRef.current && status.fcm.webConfigured && !status.fcm.serverConfigured) {
+          autoOpenedFcmRef.current = true;
+          setFcmPanelOpen(true);
+        }
       }
     } catch {
       // ignore if tables not migrated yet
@@ -588,6 +594,8 @@ export function AdminNotificationsPage() {
                   className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold border ${
                     fcmEnabled
                       ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30'
+                      : projectId
+                      ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30'
                       : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
                   }`}
                 >
@@ -595,6 +603,8 @@ export function AdminNotificationsPage() {
                     ? fcmSource === 'env'
                       ? 'مهيأ عبر متغيرات Cloudflare'
                       : 'مفعّل ومتصل'
+                    : projectId
+                    ? `مشروع ${projectId} جاهز — أضف VAPID وحساب الخدمة`
                     : 'غير مهيأ بعد'}
                 </span>
               </div>
