@@ -1,0 +1,40 @@
+{
+  "name": "global-platform",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "المنصة العالمية للتدريب والتسجيل | Global Platform — Full-stack Cloudflare Workers + D1 + React application",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "deploy": "vite build && wrangler deploy",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit",
+    "test": "vitest run",
+    "db:migrate:local": "wrangler d1 migrations apply global-platform-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply global-platform-db --remote",
+    "admin:create": "node scripts/create-admin.mjs"
+  },
+  "dependencies": {
+    "hono": "^5.0.2",
+    "lucide-react": "^1.91.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.7",
+    "write-excel-file": "^4.1.13",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.3",
+    "@cloudflare/workers-types": "^5.20261210.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.173.1"
+  }
+}

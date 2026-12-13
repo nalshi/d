@@ -1,0 +1,4 @@
+# Local development secrets for Cloudflare Workers (copy to .dev.vars and customize)
+# NEVER commit .dev.vars to version control.
+SESSION_SECRET=replace-with-a-strong-random-64-char-secret-for-local-development
+APP_ENV=development
