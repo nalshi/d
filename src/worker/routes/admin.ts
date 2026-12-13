@@ -10,12 +10,18 @@ import type {
 import { requireAdmin, requireCsrf } from '../auth/middleware';
 import { getClientIp } from '../auth/session';
 import { recordActivity } from '../services/activityLog';
+import { z } from 'zod';
 import {
   computeRegistrationStatus,
   DEFAULT_SETTINGS,
   getPlatformSettings,
   SETTING_GROUPS,
 } from '../services/settings';
+import {
+  getOrCreateVapidKeys,
+  sendPushNotificationToSubscription,
+  type PushSubscriptionRecord,
+} from '../services/webPush';
 import {
   adminRegistrationUpdateSchema,
   faqSchema,
@@ -1177,3 +1183,148 @@ adminRoutes.delete('/faqs/:id', async (c) => {
 
   return c.json({ success: true });
 });
+
+// ---------------------------------------------------------------------------
+// 8. Browser / Device Web Push Subscriptions
+// ---------------------------------------------------------------------------
+const pushSubscriptionSchema = z.object({
+  endpoint: z
+    .string()
+    .url('رابط الاشتراك غير صالح')
+    .refine((u) => u.startsWith('https://'), 'يجب أن يستخدم رابط الإشعارات بروتوكول HTTPS'),
+  keys: z.object({
+    p256dh: z.string().min(20, 'مفتاح p256dh غير صالح'),
+    auth: z.string().min(10, 'مفتاح auth غير صالح'),
+  }),
+});
+
+adminRoutes.get('/push/status', async (c) => {
+  const admin = c.get('admin')!;
+  const vapid = await getOrCreateVapidKeys(c.env.DB);
+  const countRow = await c.env.DB.prepare(
+    'SELECT COUNT(*) AS cnt FROM push_subscriptions WHERE admin_id = ?'
+  )
+    .bind(admin.id)
+    .first<{ cnt: number }>();
+
+  return c.json({
+    vapidPublicKey: vapid.publicKey,
+    subscribedDevicesCount: countRow?.cnt ?? 0,
+  });
+});
+
+adminRoutes.post('/push/subscribe', async (c) => {
+  const admin = c.get('admin')!;
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: 'صيغة البيانات غير صالحة' }, 400);
+  }
+
+  const parsed = pushSubscriptionSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: parsed.error.issues[0]?.message ?? 'بيانات اشتراك الإشعارات غير صالحة' },
+      400
+    );
+  }
+
+  const { endpoint, keys } = parsed.data;
+  const userAgent = c.req.header('User-Agent')?.slice(0, 250) ?? null;
+
+  await c.env.DB.prepare(
+    `INSERT INTO push_subscriptions (admin_id, endpoint, p256dh, auth, user_agent)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(endpoint) DO UPDATE SET
+       admin_id = excluded.admin_id,
+       p256dh = excluded.p256dh,
+       auth = excluded.auth,
+       user_agent = excluded.user_agent,
+       updated_at = datetime('now')`
+  )
+    .bind(admin.id, endpoint, keys.p256dh, keys.auth, userAgent)
+    .run();
+
+  return c.json({ success: true }, 201);
+});
+
+adminRoutes.post('/push/unsubscribe', async (c) => {
+  const admin = c.get('admin')!;
+  let body: { endpoint?: string } = {};
+  try {
+    body = (await c.req.json()) as { endpoint?: string };
+  } catch {
+    // ignore
+  }
+
+  if (body.endpoint) {
+    await c.env.DB.prepare(
+      'DELETE FROM push_subscriptions WHERE admin_id = ? AND endpoint = ?'
+    )
+      .bind(admin.id, body.endpoint)
+      .run();
+  } else {
+    await c.env.DB.prepare('DELETE FROM push_subscriptions WHERE admin_id = ?')
+      .bind(admin.id)
+      .run();
+  }
+
+  return c.json({ success: true });
+});
+
+adminRoutes.post('/push/test', async (c) => {
+  const admin = c.get('admin')!;
+  const { results: subs } = await c.env.DB.prepare(
+    'SELECT id, admin_id, endpoint, p256dh, auth FROM push_subscriptions WHERE admin_id = ?'
+  )
+    .bind(admin.id)
+    .all<PushSubscriptionRecord>();
+
+  if (subs.length === 0) {
+    return c.json(
+      { error: 'لا توجد أجهزة مفعّلة لهذا الحساب حالياً. قم بتفعيل إشعارات المتصفح أولاً.' },
+      400
+    );
+  }
+
+  const vapid = await getOrCreateVapidKeys(c.env.DB);
+  let sent = 0;
+  let failed = 0;
+  const expiredIds: number[] = [];
+
+  await Promise.all(
+    subs.map(async (sub) => {
+      try {
+        const res = await sendPushNotificationToSubscription(
+          sub,
+          {
+            title: 'إشعار تجريبي — المنصة العالمية',
+            body: 'تم ربط إشعارات الجهاز والمتصفح بنجاح، ستصلك تنبيهات فورية عند كل تسجيل جديد.',
+            url: '/admin/notifications',
+            tag: 'gp-test-push',
+          },
+          vapid
+        );
+        if (res.ok) sent++;
+        else {
+          failed++;
+          if (res.expired) expiredIds.push(sub.id);
+        }
+      } catch {
+        failed++;
+      }
+    })
+  );
+
+  if (expiredIds.length > 0) {
+    await c.env.DB.batch(
+      expiredIds.map((id) =>
+        c.env.DB.prepare('DELETE FROM push_subscriptions WHERE id = ?').bind(id)
+      )
+    );
+  }
+
+  return c.json({ sent, failed, removed: expiredIds.length });
+});
+

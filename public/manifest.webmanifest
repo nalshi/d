@@ -1,0 +1,18 @@
+{
+  "name": "المنصة العالمية للتدريب والتسجيل",
+  "short_name": "المنصة العالمية",
+  "description": "منصة رقمية لعرض برامج التدريب واستقبال طلبات تسجيل المشاركين",
+  "start_url": "/admin",
+  "display": "standalone",
+  "dir": "rtl",
+  "lang": "ar",
+  "background_color": "#10243A",
+  "theme_color": "#10243A",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Navigate, Outlet, useLocation } from 'react-router-dom';
+import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { AdminThemeProvider } from '../../context/ThemeContext';
 import { adminApi } from '../../services/adminApi';
 import type { AdminNotification } from '../../types';
+import {
+  playNotificationChime,
+  showDeviceNotification,
+  syncExistingPushSubscription,
+} from '../../utils/browserNotifications';
 import { useToast } from '../common/Toast';
 import { AdminHeader } from './AdminHeader';
 import { AdminSidebar } from './AdminSidebar';
@@ -19,6 +24,7 @@ function AdminShell() {
   const { admin, loading } = useAuth();
   const { showToast } = useToast();
   const location = useLocation();
+  const navigate = useNavigate();
 
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
@@ -45,6 +51,22 @@ function AdminShell() {
             'notification',
             'تسجيل جديد في المنصة'
           );
+
+          try {
+            if (window.localStorage.getItem('gp_notif_sound') !== 'off') {
+              playNotificationChime();
+            }
+          } catch {
+            // ignore
+          }
+
+          void showDeviceNotification({
+            title: 'طلب تسجيل جديد — المنصة العالمية',
+            body: `${newest.participant_name} — ${newest.training_field_name}`,
+            url: `/admin/registrations/${newest.registration_id}`,
+            tag: `gp-reg-${newest.registration_id}`,
+            onNavigate: (url) => navigate(url),
+          });
         }
         latestNotifIdRef.current = newest.id;
       } else if (latestNotifIdRef.current === null) {
@@ -53,16 +75,15 @@ function AdminShell() {
     } catch {
       // ignore transient network polling failure
     }
-  }, [admin, showToast]);
+  }, [admin, showToast, navigate]);
 
   useEffect(() => {
     if (!admin) return;
+    void syncExistingPushSubscription();
     fetchNotifications();
     const interval = setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        fetchNotifications();
-      }
-    }, 12_000);
+      fetchNotifications();
+    }, 10_000);
     return () => clearInterval(interval);
   }, [admin, fetchNotifications]);
 

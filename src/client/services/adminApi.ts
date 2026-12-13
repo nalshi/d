@@ -235,4 +235,28 @@ export const adminApi = {
 
   deleteFaq: (id: number) =>
     apiRequest<{ success: boolean }>(`/api/admin/faqs/${id}`, { method: 'DELETE' }),
+
+  // Browser / Device Push Notifications
+  getPushStatus: () =>
+    apiRequest<{ vapidPublicKey: string; subscribedDevicesCount: number }>('/api/admin/push/status'),
+
+  subscribePush: (subscription: {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+  }) =>
+    apiRequest<{ success: boolean }>('/api/admin/push/subscribe', {
+      method: 'POST',
+      body: JSON.stringify(subscription),
+    }),
+
+  unsubscribePush: (endpoint?: string) =>
+    apiRequest<{ success: boolean }>('/api/admin/push/unsubscribe', {
+      method: 'POST',
+      body: JSON.stringify(endpoint ? { endpoint } : {}),
+    }),
+
+  sendTestPush: () =>
+    apiRequest<{ sent: number; failed: number; removed: number }>('/api/admin/push/test', {
+      method: 'POST',
+    }),
 };

@@ -64,7 +64,11 @@ describe('Global Platform Full API & D1 Integration Suite', () => {
     };
 
     const migrationsDir = path.resolve(process.cwd(), 'migrations');
-    const migrationFiles = ['0001_initial_schema.sql', '0002_seed_initial_content.sql'];
+    const migrationFiles = [
+      '0001_initial_schema.sql',
+      '0002_seed_initial_content.sql',
+      '0003_push_subscriptions.sql',
+    ];
     for (const file of migrationFiles) {
       const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf-8');
       for (const stmt of splitSqlStatements(sql)) {
@@ -543,5 +547,56 @@ describe('Global Platform Full API & D1 Integration Suite', () => {
       }),
     });
     expect(newLoginRes.status).toBe(200);
+  });
+
+  it('Admin Web Push VAPID key generation, subscription, and unsubscription', async () => {
+    const statusRes = await req('/api/admin/push/status', { cookie: adminCookie });
+    expect(statusRes.status).toBe(200);
+    const statusBody = (await statusRes.json()) as {
+      vapidPublicKey: string;
+      subscribedDevicesCount: number;
+    };
+    expect(statusBody.vapidPublicKey.length).toBeGreaterThan(80);
+    expect(statusBody.subscribedDevicesCount).toBe(0);
+
+    // Public bootstrap must NEVER expose private VAPID keys
+    const bootRes = await req('/api/public/bootstrap');
+    const bootText = await bootRes.text();
+    expect(bootText).not.toContain('vapid_private_jwk');
+
+    // Subscribe device
+    const subRes = await req('/api/admin/push/subscribe', {
+      method: 'POST',
+      cookie: adminCookie,
+      csrf: adminCsrf,
+      body: JSON.stringify({
+        endpoint: 'https://fcm.googleapis.com/fcm/send/test-device-endpoint-001',
+        keys: {
+          p256dh:
+            'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM',
+          auth: 'tBHItJI5svbpez7KI4CCXg',
+        },
+      }),
+    });
+    expect(subRes.status).toBe(201);
+
+    const statusAfterSub = await req('/api/admin/push/status', { cookie: adminCookie });
+    const afterSubBody = (await statusAfterSub.json()) as { subscribedDevicesCount: number };
+    expect(afterSubBody.subscribedDevicesCount).toBe(1);
+
+    // Unsubscribe device
+    const unsubRes = await req('/api/admin/push/unsubscribe', {
+      method: 'POST',
+      cookie: adminCookie,
+      csrf: adminCsrf,
+      body: JSON.stringify({
+        endpoint: 'https://fcm.googleapis.com/fcm/send/test-device-endpoint-001',
+      }),
+    });
+    expect(unsubRes.status).toBe(200);
+
+    const statusAfterUnsub = await req('/api/admin/push/status', { cookie: adminCookie });
+    const afterUnsubBody = (await statusAfterUnsub.json()) as { subscribedDevicesCount: number };
+    expect(afterUnsubBody.subscribedDevicesCount).toBe(0);
   });
 });

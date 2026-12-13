@@ -1,11 +1,32 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useOutletContext } from 'react-router-dom';
-import { Bell, Check, CheckCheck, Clock, ExternalLink } from 'lucide-react';
+import {
+  Bell,
+  BellOff,
+  BellRing,
+  Check,
+  CheckCheck,
+  Clock,
+  ExternalLink,
+  Loader2,
+  Send,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import type { AdminOutletContext } from '../../components/admin/AdminLayout';
 import { TableSkeleton } from '../../components/common/Skeleton';
 import { useToast } from '../../components/common/Toast';
 import { adminApi } from '../../services/adminApi';
 import type { AdminNotification } from '../../types';
+import {
+  disableDeviceNotifications,
+  enableDeviceAndBrowserNotifications,
+  getBrowserPermission,
+  getCurrentPushSubscription,
+  isNotificationSupported,
+  playNotificationChime,
+  showDeviceNotification,
+} from '../../utils/browserNotifications';
 import { formatDateTimeAr, formatRelativeTimeAr } from '../../utils/formatters';
 
 export function AdminNotificationsPage() {
@@ -17,6 +38,30 @@ export function AdminNotificationsPage() {
   const [unreadCount, setUnreadCount] = useState(0);
   const [filterUnread, setFilterUnread] = useState(false);
   const [loading, setLoading] = useState(true);
+
+  const [permission, setPermission] = useState(() => getBrowserPermission());
+  const [hasPushSub, setHasPushSub] = useState(false);
+  const [devicesCount, setDevicesCount] = useState(0);
+  const [pushLoading, setPushLoading] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(() => {
+    try {
+      return window.localStorage.getItem('gp_notif_sound') !== 'off';
+    } catch {
+      return true;
+    }
+  });
+
+  const loadPushInfo = useCallback(async () => {
+    setPermission(getBrowserPermission());
+    const sub = await getCurrentPushSubscription();
+    setHasPushSub(Boolean(sub));
+    try {
+      const status = await adminApi.getPushStatus();
+      setDevicesCount(status.subscribedDevicesCount);
+    } catch {
+      // ignore if table not migrated yet
+    }
+  }, []);
 
   const loadNotifications = useCallback(async () => {
     setLoading(true);
@@ -33,7 +78,78 @@ export function AdminNotificationsPage() {
 
   useEffect(() => {
     loadNotifications();
-  }, [loadNotifications]);
+    loadPushInfo();
+  }, [loadNotifications, loadPushInfo]);
+
+  const handleEnableDeviceNotifications = async () => {
+    setPushLoading(true);
+    try {
+      const res = await enableDeviceAndBrowserNotifications();
+      await loadPushInfo();
+      if (res.mode === 'push') {
+        showToast('تم تفعيل إشعارات الجهاز والمتصفح بنجاح (تعمل حتى بعد إغلاق التبويب)', 'success');
+      } else if (res.mode === 'browser_only') {
+        showToast('تم تفعيل إشعارات المتصفح الفورية بنجاح', 'success');
+      } else if (res.mode === 'denied') {
+        showToast(
+          'الإشعارات محظورة من المتصفح. يرجى السماح بالإشعارات من أيقونة القفل في شريط العنوان.',
+          'error'
+        );
+      } else {
+        showToast('هذا المتصفح لا يدعم إشعارات النظام.', 'info');
+      }
+    } finally {
+      setPushLoading(false);
+    }
+  };
+
+  const handleDisableDeviceNotifications = async () => {
+    setPushLoading(true);
+    try {
+      await disableDeviceNotifications();
+      await loadPushInfo();
+      showToast('تم إيقاف إشعارات الدفع لهذا الجهاز', 'info');
+    } finally {
+      setPushLoading(false);
+    }
+  };
+
+  const handleTestNotification = async () => {
+    setPushLoading(true);
+    try {
+      if (soundEnabled) playNotificationChime();
+      if (hasPushSub) {
+        const res = await adminApi.sendTestPush();
+        if (res.sent > 0) {
+          showToast('تم إرسال إشعار تجريبي إلى جهازك بنجاح', 'success');
+          return;
+        }
+      }
+      await showDeviceNotification({
+        title: 'إشعار تجريبي — المنصة العالمية',
+        body: 'الإشعارات مفعّلة بنجاح! ستصلك رسالة فورية عند تسجيل أي مشارك جديد.',
+        url: '/admin/notifications',
+        tag: `gp-test-${Date.now()}`,
+        onNavigate: (url) => navigate(url),
+      });
+      showToast('تم عرض إشعار المتصفح التجريبي', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر إرسال الإشعار التجريبي', 'error');
+    } finally {
+      setPushLoading(false);
+    }
+  };
+
+  const toggleSound = () => {
+    const next = !soundEnabled;
+    setSoundEnabled(next);
+    try {
+      window.localStorage.setItem('gp_notif_sound', next ? 'on' : 'off');
+    } catch {
+      // ignore
+    }
+    if (next) playNotificationChime();
+  };
 
   const handleMarkRead = async (id: number, e?: React.MouseEvent) => {
     e?.stopPropagation();
@@ -115,6 +231,135 @@ export function AdminNotificationsPage() {
               <CheckCheck className="h-4 w-4" />
               <span>تحديد الكل كمقروء</span>
             </button>
+          )}
+        </div>
+      </div>
+
+      {/* Browser / Device Notification Activation Card */}
+      <div className="rounded-2xl border border-[#1769AA]/25 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-3.5">
+          <div
+            className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl ${
+              permission === 'granted'
+                ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400'
+                : permission === 'denied'
+                ? 'bg-rose-50 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400'
+                : 'bg-[#1769AA]/12 text-[#1769AA] dark:text-sky-400'
+            }`}
+          >
+            {permission === 'denied' ? (
+              <BellOff className="h-6 w-6" />
+            ) : (
+              <BellRing className="h-6 w-6" />
+            )}
+          </div>
+          <div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                إشعارات الجهاز والمتصفح
+              </h2>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold border ${
+                  permission === 'granted'
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30'
+                    : permission === 'denied'
+                    ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/15 dark:text-rose-300'
+                    : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300'
+                }`}
+              >
+                {permission === 'granted'
+                  ? hasPushSub
+                    ? `مفعّلة (${devicesCount} جهاز)`
+                    : 'مفعّلة في المتصفح'
+                  : permission === 'denied'
+                  ? 'محظورة من المتصفح'
+                  : permission === 'unsupported'
+                  ? 'غير مدعومة'
+                  : 'غير مفعّلة'}
+              </span>
+            </div>
+            <p className="mt-1 text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+              {permission === 'granted'
+                ? 'ستصلك رسالة إشعار على شاشة الجهاز والمتصفح فور قيام أي مشارك جديد بالتسجيل.'
+                : permission === 'denied'
+                ? 'لتلقي الإشعارات، افتح إعدادات الموقع من أيقونة القفل بجانب الرابط واسمح بالإشعارات ثم أعد المحاولة.'
+                : 'فعّل الإشعارات لتصل طلبات التسجيل الجديدة كرسالة تنبيه مباشرة على هاتفك أو حاسوبك.'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={toggleSound}
+            title={soundEnabled ? 'كتم صوت التنبيه' : 'تفعيل صوت التنبيه'}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2.5 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+          >
+            {soundEnabled ? (
+              <>
+                <Volume2 className="h-4 w-4 text-[#18A6A6]" />
+                <span>الصوت يعمل</span>
+              </>
+            ) : (
+              <>
+                <VolumeX className="h-4 w-4 text-slate-400" />
+                <span>الصوت مكتوم</span>
+              </>
+            )}
+          </button>
+
+          {isNotificationSupported() && permission !== 'granted' && (
+            <button
+              type="button"
+              disabled={pushLoading}
+              onClick={handleEnableDeviceNotifications}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-l from-[#10243A] to-[#1769AA] px-4 py-2.5 text-xs font-bold text-white shadow-sm disabled:opacity-60"
+            >
+              {pushLoading ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <BellRing className="h-4 w-4" />
+              )}
+              <span>تفعيل إشعارات الجهاز</span>
+            </button>
+          )}
+
+          {permission === 'granted' && (
+            <>
+              {!hasPushSub && (
+                <button
+                  type="button"
+                  disabled={pushLoading}
+                  onClick={handleEnableDeviceNotifications}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#1769AA] px-3.5 py-2.5 text-xs font-bold text-white"
+                >
+                  <span>ربط بالخلفية</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={pushLoading}
+                onClick={handleTestNotification}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#18A6A6] hover:bg-[#138f8f] px-3.5 py-2.5 text-xs font-bold text-white disabled:opacity-60"
+              >
+                {pushLoading ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Send className="h-4 w-4" />
+                )}
+                <span>إشعار تجريبي</span>
+              </button>
+              {hasPushSub && (
+                <button
+                  type="button"
+                  disabled={pushLoading}
+                  onClick={handleDisableDeviceNotifications}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 dark:border-rose-500/30 px-3 py-2.5 text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10"
+                >
+                  <span>إيقاف</span>
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>

@@ -3,6 +3,7 @@ import type { AppVariables, Env, FaqRow, TrainingFieldRow } from '../types';
 import { getClientIp } from '../auth/session';
 import { generateCandidateRequestNumber } from '../services/requestNumber';
 import { computeRegistrationStatus, getPlatformSettings, parsePillars } from '../services/settings';
+import { broadcastPushNotificationToAdmins } from '../services/webPush';
 import {
   normalizeYemenPhone,
   publicRegistrationSchema,
@@ -364,6 +365,19 @@ publicRoutes.post('/registrations', async (c) => {
   )
     .bind(registrationId)
     .first<{ created_at: string }>();
+
+  const pushPromise = broadcastPushNotificationToAdmins(c.env.DB, {
+    title: 'طلب تسجيل جديد — المنصة العالمية',
+    body: `${data.full_name} — ${field.name} (${requestNumber})`,
+    url: `/admin/registrations/${registrationId}`,
+    tag: `gp-reg-${registrationId}`,
+  }).catch(() => {});
+
+  try {
+    c.executionCtx.waitUntil(pushPromise);
+  } catch {
+    void pushPromise;
+  }
 
   return c.json(
     {

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Bell,
+  BellRing,
   CheckCheck,
   LogOut,
   Menu,
@@ -13,7 +14,14 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useAdminTheme } from '../../context/ThemeContext';
 import type { AdminNotification } from '../../types';
+import {
+  enableDeviceAndBrowserNotifications,
+  getBrowserPermission,
+  isNotificationSupported,
+  showDeviceNotification,
+} from '../../utils/browserNotifications';
 import { formatRelativeTimeAr } from '../../utils/formatters';
+import { useToast } from '../common/Toast';
 
 interface AdminHeaderProps {
   notifications: AdminNotification[];
@@ -34,8 +42,11 @@ export function AdminHeader({
 }: AdminHeaderProps) {
   const { admin, logout } = useAuth();
   const { mode, toggle } = useAdminTheme();
+  const { showToast } = useToast();
   const navigate = useNavigate();
   const [notifOpen, setNotifOpen] = useState(false);
+  const [permState, setPermState] = useState(() => getBrowserPermission());
+  const [enablingPush, setEnablingPush] = useState(false);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -47,6 +58,37 @@ export function AdminHeader({
     document.addEventListener('mousedown', onClickOutside);
     return () => document.removeEventListener('mousedown', onClickOutside);
   }, []);
+
+  const handleEnableBrowserNotifications = async () => {
+    setEnablingPush(true);
+    try {
+      const res = await enableDeviceAndBrowserNotifications();
+      setPermState(getBrowserPermission());
+      if (res.mode === 'push' || res.mode === 'browser_only') {
+        showToast(
+          res.mode === 'push'
+            ? 'تم تفعيل إشعارات الجهاز والمتصفح في الخلفية بنجاح'
+            : 'تم تفعيل إشعارات المتصفح الفورية بنجاح',
+          'success'
+        );
+        await showDeviceNotification({
+          title: 'إشعارات المنصة العالمية مفعّلة',
+          body: 'ستصلك رسالة تنبيه فورية على هذا الجهاز عند تسجيل أي مشارك جديد.',
+          url: '/admin/notifications',
+          tag: 'gp-enable-confirm',
+        });
+      } else if (res.mode === 'denied') {
+        showToast(
+          'تم حظر الإشعارات في إعدادات المتصفح. يرجى السماح بها من أيقونة القفل بجانب الرابط.',
+          'error'
+        );
+      } else {
+        showToast('المتصفح الحالي لا يدعم إشعارات سطح المكتب.', 'info');
+      }
+    } finally {
+      setEnablingPush(false);
+    }
+  };
 
   const handleLogout = async () => {
     await logout();
@@ -88,6 +130,20 @@ export function AdminHeader({
       </div>
 
       <div className="flex items-center gap-2.5">
+        {/* Quick Enable Device/Browser Notifications Button */}
+        {isNotificationSupported() && permState !== 'granted' && (
+          <button
+            type="button"
+            disabled={enablingPush}
+            onClick={handleEnableBrowserNotifications}
+            title="تفعيل إشعارات الجهاز والمتصفح"
+            className="hidden md:inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#18A6A6]/40 bg-[#18A6A6]/10 px-3 text-xs font-bold text-[#0f766e] dark:text-[#5EEAD4] hover:bg-[#18A6A6]/20 transition-colors"
+          >
+            <BellRing className="h-4 w-4" />
+            <span>{enablingPush ? 'جاري التفعيل...' : 'تفعيل إشعارات الجهاز'}</span>
+          </button>
+        )}
+
         {/* Light / Dark Theme Toggle */}
         <button
           type="button"
@@ -132,6 +188,22 @@ export function AdminHeader({
                   </button>
                 )}
               </div>
+
+              {isNotificationSupported() && permState !== 'granted' && (
+                <div className="px-4 py-2.5 bg-[#18A6A6]/10 border-b border-[#18A6A6]/20 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                    فعّل إشعارات المتصفح لتصلك رسالة على جهازك
+                  </span>
+                  <button
+                    type="button"
+                    disabled={enablingPush}
+                    onClick={handleEnableBrowserNotifications}
+                    className="rounded-lg bg-[#18A6A6] px-2.5 py-1 text-[11px] font-bold text-white shrink-0"
+                  >
+                    تفعيل
+                  </button>
+                </div>
+              )}
 
               <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
                 {notifications.length === 0 ? (
