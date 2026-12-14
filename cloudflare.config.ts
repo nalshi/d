@@ -8,7 +8,18 @@ export default defineConfig({
     entrypoint: './src/worker/index.ts',
     assets: {
       notFoundHandling: 'single-page-application',
-      runWorkerFirst: ['/api/*'],
+      runWorkerFirst: [
+        '/api/*',
+        '/',
+        '/fields',
+        '/register',
+        '/register/*',
+        '/track',
+        '/privacy',
+        '/terms',
+        '/admin',
+        '/admin/*',
+      ],
     },
     env: {
       DB: bindings.d1({

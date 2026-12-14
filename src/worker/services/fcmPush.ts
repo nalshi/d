@@ -312,6 +312,22 @@ export async function saveFcmConfigToDb(
     privateKeyPem?: string;
   }
 ): Promise<void> {
+  let prevProject = '';
+  let prevVapid = '';
+  try {
+    const prevRows = await db
+      .prepare(
+        `SELECT key, value FROM platform_settings WHERE key IN ('fcm_project_id', 'fcm_vapid_key')`
+      )
+      .all<{ key: string; value: string }>();
+    for (const row of prevRows.results) {
+      if (row.key === 'fcm_project_id') prevProject = row.value.trim();
+      if (row.key === 'fcm_vapid_key') prevVapid = row.value.trim();
+    }
+  } catch {
+    // ignore
+  }
+
   const upserts: Array<{ key: string; value: string; group: string }> = [
     { key: 'fcm_api_key', value: input.apiKey.trim(), group: 'fcm' },
     {
@@ -353,20 +369,28 @@ export async function saveFcmConfigToDb(
 
   cachedToken = null;
 
-  await db.batch(
-    upserts.map((item) =>
-      db
-        .prepare(
-          `INSERT INTO platform_settings (key, value, group_name, updated_at)
-           VALUES (?, ?, ?, datetime('now'))
-           ON CONFLICT(key) DO UPDATE SET
-             value = excluded.value,
-             group_name = excluded.group_name,
-             updated_at = datetime('now')`
-        )
-        .bind(item.key, item.value, item.group)
-    )
+  const statements = upserts.map((item) =>
+    db
+      .prepare(
+        `INSERT INTO platform_settings (key, value, group_name, updated_at)
+         VALUES (?, ?, ?, datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET
+           value = excluded.value,
+           group_name = excluded.group_name,
+           updated_at = datetime('now')`
+      )
+      .bind(item.key, item.value, item.group)
   );
+
+  // If projectId or vapidKey changed from a previously saved value, existing FCM tokens will fail with THIRD_PARTY_AUTH_ERROR
+  if (
+    (prevProject && prevProject !== input.projectId.trim()) ||
+    (prevVapid && prevVapid !== input.vapidKey.trim())
+  ) {
+    statements.push(db.prepare('DELETE FROM fcm_tokens'));
+  }
+
+  await db.batch(statements);
 }
 
 export async function clearFcmConfigInDb(db: D1Database): Promise<void> {
@@ -454,6 +478,8 @@ export async function sendFcmMessageToToken(
   const unregistered =
     response.status === 404 ||
     rawErr.includes('UNREGISTERED') ||
+    rawErr.includes('THIRD_PARTY_AUTH_ERROR') ||
+    rawErr.includes('SENDER_ID_MISMATCH') ||
     rawErr.includes('Requested entity was not found') ||
     (response.status === 400 && rawErr.includes('not a valid FCM registration token'));
 

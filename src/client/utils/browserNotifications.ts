@@ -13,6 +13,18 @@ export interface FcmClientConfig {
 
 const FCM_TOKEN_STORAGE_KEY = 'gp_fcm_token';
 const FCM_TOKEN_PROJECT_KEY = 'gp_fcm_project';
+const FCM_TOKEN_VAPID_KEY = 'gp_fcm_vapid';
+
+function arrayBuffersEqual(a: ArrayBuffer | null | undefined, b: ArrayBuffer): boolean {
+  if (!a) return false;
+  const bytesA = new Uint8Array(a);
+  const bytesB = new Uint8Array(b);
+  if (bytesA.length !== bytesB.length) return false;
+  for (let i = 0; i < bytesA.length; i++) {
+    if (bytesA[i] !== bytesB[i]) return false;
+  }
+  return true;
+}
 
 function urlBase64ToUint8Array(base64String: string): ArrayBuffer {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
@@ -134,22 +146,89 @@ async function getFirebaseMessagingInstance(config: FcmClientConfig) {
   return { messaging, messagingMod };
 }
 
+function saveStoredFcmMetadata(token: string, projectId: string, vapidKey: string) {
+  try {
+    window.localStorage.setItem(FCM_TOKEN_STORAGE_KEY, token);
+    window.localStorage.setItem(FCM_TOKEN_PROJECT_KEY, projectId);
+    window.localStorage.setItem(FCM_TOKEN_VAPID_KEY, vapidKey);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export async function obtainFcmToken(
   config: FcmClientConfig,
-  swReg: ServiceWorkerRegistration
+  swReg: ServiceWorkerRegistration,
+  forceRenew = false
 ): Promise<string> {
   const { messaging, messagingMod } = await getFirebaseMessagingInstance(config);
-  const token = await messagingMod.getToken(messaging, {
+  const expectedKeyBuf = urlBase64ToUint8Array(config.vapidKey);
+  const existingSub = await swReg.pushManager.getSubscription().catch(() => null);
+
+  let storedToken: string | null = null;
+  let storedProject: string | null = null;
+  let storedVapid: string | null = null;
+  try {
+    storedToken = window.localStorage.getItem(FCM_TOKEN_STORAGE_KEY);
+    storedProject = window.localStorage.getItem(FCM_TOKEN_PROJECT_KEY);
+    storedVapid = window.localStorage.getItem(FCM_TOKEN_VAPID_KEY);
+  } catch {
+    // ignore
+  }
+
+  const keyMismatched = Boolean(
+    existingSub?.options?.applicationServerKey &&
+      !arrayBuffersEqual(existingSub.options.applicationServerKey, expectedKeyBuf)
+  );
+  const metadataMismatched = Boolean(
+    existingSub && (storedVapid !== config.vapidKey || storedProject !== config.projectId)
+  );
+
+  if (forceRenew || keyMismatched || metadataMismatched) {
+    if (existingSub?.endpoint) {
+      await adminApi.unsubscribePush(existingSub.endpoint).catch(() => {});
+    }
+    if (storedToken) {
+      await adminApi.unsubscribeFcmToken(storedToken).catch(() => {});
+    }
+    await messagingMod.deleteToken(messaging).catch(() => {});
+    if (existingSub) {
+      await existingSub.unsubscribe().catch(() => {});
+    }
+  }
+
+  let token = await messagingMod.getToken(messaging, {
     vapidKey: config.vapidKey,
     serviceWorkerRegistration: swReg,
   });
+
+  // Safety check: confirm the PushSubscription now matches Firebase's exact vapidKey
+  const afterSub = await swReg.pushManager.getSubscription().catch(() => null);
+  if (
+    afterSub?.options?.applicationServerKey &&
+    !arrayBuffersEqual(afterSub.options.applicationServerKey, expectedKeyBuf)
+  ) {
+    await messagingMod.deleteToken(messaging).catch(() => {});
+    await afterSub.unsubscribe().catch(() => {});
+    await swReg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: expectedKeyBuf,
+    });
+    token = await messagingMod.getToken(messaging, {
+      vapidKey: config.vapidKey,
+      serviceWorkerRegistration: swReg,
+    });
+  }
+
   if (!token) {
     throw new Error('لم يتمكن Firebase من إصدار رمز إشعارات لهذا الجهاز.');
   }
   return token;
 }
 
-export async function enableDeviceAndBrowserNotifications(): Promise<{
+export async function enableDeviceAndBrowserNotifications(options?: {
+  forceRenew?: boolean;
+}): Promise<{
   mode: BrowserPushMode;
   subscribedPush: boolean;
   fcmError?: string;
@@ -177,20 +256,23 @@ export async function enableDeviceAndBrowserNotifications(): Promise<{
       // 1. Prefer official Firebase Cloud Messaging (FCM v1) when configured
       if (status.fcm?.webConfigured && status.fcm?.serverConfigured) {
         try {
-          const fcmToken = await obtainFcmToken(status.fcm.config, reg);
+          const fcmToken = await obtainFcmToken(
+            status.fcm.config,
+            reg,
+            Boolean(options?.forceRenew)
+          );
           await adminApi.subscribeFcmToken({
             token: fcmToken,
             deviceLabel: detectDeviceLabel(),
             platform: 'web',
           });
-          try {
-            window.localStorage.setItem(FCM_TOKEN_STORAGE_KEY, fcmToken);
-            window.localStorage.setItem(FCM_TOKEN_PROJECT_KEY, status.fcm.config.projectId);
-          } catch {
-            // ignore storage errors
-          }
+          saveStoredFcmMetadata(
+            fcmToken,
+            status.fcm.config.projectId,
+            status.fcm.config.vapidKey
+          );
 
-          // Remove legacy VAPID endpoint record from DB only (do NOT call pushManager.unsubscribe!)
+          // Remove legacy VAPID endpoint record from DB only (keep active FCM PushSubscription!)
           const currentSub = await reg.pushManager.getSubscription().catch(() => null);
           if (currentSub?.endpoint) {
             await adminApi.unsubscribePush(currentSub.endpoint).catch(() => {});
@@ -203,11 +285,20 @@ export async function enableDeviceAndBrowserNotifications(): Promise<{
       }
 
       // 2. Fallback to built-in Native Web Push (VAPID)
+      const nativeKeyBuf = urlBase64ToUint8Array(status.vapidPublicKey);
       let sub = await reg.pushManager.getSubscription();
+      if (
+        sub &&
+        sub.options?.applicationServerKey &&
+        !arrayBuffersEqual(sub.options.applicationServerKey, nativeKeyBuf)
+      ) {
+        await sub.unsubscribe().catch(() => {});
+        sub = null;
+      }
       if (!sub) {
         sub = await reg.pushManager.subscribe({
           userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(status.vapidPublicKey),
+          applicationServerKey: nativeKeyBuf,
         });
       }
       const p256dh = uint8ToBase64Url(sub.getKey('p256dh'));
@@ -237,23 +328,33 @@ export async function syncExistingPushSubscription(): Promise<boolean> {
 
     const status = await adminApi.getPushStatus();
     if (status.fcm?.webConfigured && status.fcm?.serverConfigured) {
-      const fcmToken = await obtainFcmToken(status.fcm.config, reg);
+      const fcmToken = await obtainFcmToken(status.fcm.config, reg, false);
       await adminApi.subscribeFcmToken({
         token: fcmToken,
         deviceLabel: detectDeviceLabel(),
         platform: 'web',
       });
-      try {
-        window.localStorage.setItem(FCM_TOKEN_STORAGE_KEY, fcmToken);
-        window.localStorage.setItem(FCM_TOKEN_PROJECT_KEY, status.fcm.config.projectId);
-      } catch {
-        // ignore
+      saveStoredFcmMetadata(
+        fcmToken,
+        status.fcm.config.projectId,
+        status.fcm.config.vapidKey
+      );
+      const currentSub = await reg.pushManager.getSubscription().catch(() => null);
+      if (currentSub?.endpoint) {
+        await adminApi.unsubscribePush(currentSub.endpoint).catch(() => {});
       }
       return true;
     }
 
     const sub = await reg.pushManager.getSubscription();
     if (!sub) return false;
+    const nativeKeyBuf = urlBase64ToUint8Array(status.vapidPublicKey);
+    if (
+      sub.options?.applicationServerKey &&
+      !arrayBuffersEqual(sub.options.applicationServerKey, nativeKeyBuf)
+    ) {
+      return false;
+    }
     const p256dh = uint8ToBase64Url(sub.getKey('p256dh'));
     const auth = uint8ToBase64Url(sub.getKey('auth'));
     if (sub.endpoint && p256dh && auth) {
@@ -280,6 +381,7 @@ export async function disableDeviceNotifications(): Promise<void> {
   try {
     window.localStorage.removeItem(FCM_TOKEN_STORAGE_KEY);
     window.localStorage.removeItem(FCM_TOKEN_PROJECT_KEY);
+    window.localStorage.removeItem(FCM_TOKEN_VAPID_KEY);
   } catch {
     // ignore
   }

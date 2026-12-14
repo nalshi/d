@@ -203,7 +203,22 @@ export function AdminNotificationsPage() {
     try {
       if (soundEnabled) playNotificationChime();
       if (hasFcmToken || hasPushSub || fcmTokensCount > 0 || devicesCount > 0) {
-        const res = await adminApi.sendTestPush();
+        let res = await adminApi.sendTestPush();
+
+        // Automatically renew browser PushSubscription + FCM token if it had a mismatched VAPID key
+        if (
+          res.sent === 0 &&
+          res.errorDetail &&
+          (res.errorDetail.includes('THIRD_PARTY_AUTH_ERROR') ||
+            res.errorDetail.includes('SENDER_ID_MISMATCH'))
+        ) {
+          const renewed = await enableDeviceAndBrowserNotifications({ forceRenew: true });
+          await loadPushInfo();
+          if (renewed.mode === 'fcm') {
+            res = await adminApi.sendTestPush();
+          }
+        }
+
         if (res.sent > 0) {
           showToast(
             res.fcmSent
@@ -214,7 +229,14 @@ export function AdminNotificationsPage() {
           return;
         }
         if (res.errorDetail) {
-          showToast(`فشل إرسال الإشعار: ${res.errorDetail}`, 'error');
+          if (res.errorDetail.includes('THIRD_PARTY_AUTH_ERROR')) {
+            showToast(
+              'رفضت خدمة المتصفح المفتاح (THIRD_PARTY_AUTH_ERROR): تأكد من مطابقة مفتاح Web Push (VAPID Key) من Firebase Console -> Cloud Messaging لنفس مشروع shiban-a2757 ثم أعد تفعيل إشعارات الجهاز.',
+              'error'
+            );
+          } else {
+            showToast(`فشل إرسال الإشعار: ${res.errorDetail}`, 'error');
+          }
           return;
         }
       }
@@ -289,7 +311,7 @@ export function AdminNotificationsPage() {
       showToast('تم حفظ إعدادات Firebase Cloud Messaging بنجاح', 'success');
 
       if (permission === 'granted') {
-        const bindRes = await enableDeviceAndBrowserNotifications();
+        const bindRes = await enableDeviceAndBrowserNotifications({ forceRenew: true });
         if (bindRes.mode === 'fcm') {
           showToast('تم ربط هذا الجهاز مع Firebase بنجاح!', 'success');
         } else if (bindRes.fcmError) {
